@@ -35,10 +35,47 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/ron-ronzz-org/ronzz-uml-mcp
+          tags: |
+            type=sha,prefix=sha-,format=short
       - name: Build and push arm64 image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/arm64
           push: true
-          tags: ghcr.io/ron-ronzz-org/ronzz-uml-mcp:v1.3.1-ronzz1
+          tags: ${{ steps.meta.outputs.tags }}
+
+  # Deploy the image published above to ronzz-linux-server-2.
+  #
+  # The host side is a forced command (/usr/local/sbin/mcp-deploy-ssh) that
+  # only accepts "mcp-deploy <group> sha-<commit>". It pulls the image,
+  # rewrites the compose pin to the image digest, recreates just this
+  # service, waits for it to become healthy and rolls back when it does not.
+  #
+  # Needs the repository variables MCP_DEPLOY_ENABLED=true, MCP_DEPLOY_HOST
+  # and MCP_DEPLOY_USER, and the secret MCP_DEPLOY_SSH_KEY.
+  deploy:
+    needs: image
+    if: github.ref == 'refs/heads/master' && vars.MCP_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to ronzz-linux-server-2
+        env:
+          DEPLOY_HOST: ${{ vars.MCP_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.MCP_DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.MCP_DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          # The published tag is the short commit sha (see the image job).
+          IMAGE_TAG="sha-${GITHUB_SHA::7}"
+          printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key
+          chmod 600 /tmp/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          ssh -i /tmp/deploy_key -o IdentitiesOnly=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "mcp-deploy uml-mcp ${IMAGE_TAG}"
+          rm -f /tmp/deploy_key
